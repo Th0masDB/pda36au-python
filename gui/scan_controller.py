@@ -41,6 +41,11 @@ else:
     from pda36au import PDA36AU
 
 
+GAIN_DB_OPTIONS = tuple(range(0, 71, 10))
+current_gain_db = None
+gain_busy = False
+
+
 # ---------------------------------------------------------
 # Gegevens van de huidige scan
 # ---------------------------------------------------------
@@ -48,7 +53,8 @@ else:
 punten = []
 scan_y_unit = None
 scan_settings = None
-scan_background = {"value": None, "sigma": None, "y_unit": "", "settings": None,
+scan_gain_db = None
+scan_background = {"value": None, "sigma": None, "y_unit": "", "settings": None, "gain_db": None,
                    "status": "Geen achtergrondscan", "points": 0}
 
 status = "Gereed"
@@ -63,9 +69,42 @@ live_running = False
 live_status = "Gereed"
 live_error = ""
 live_block = {"block": None, "data": [], "analog_data": [],
-              "x_unit": "sample", "y_unit": "", "sequence": 0}
+              "x_unit": "sample", "y_unit": "", "gain_db": None, "sequence": 0}
 background = {"value": None, "sigma": None, "y_unit": "", "target": 0, "blocks": 0,
-              "sum": 0.0, "samples": 0, "status": "Geen achtergrondmeting"}
+              "gain_db": None, "sum": 0.0, "samples": 0, "status": "Geen achtergrondmeting"}
+
+
+def configure_gain(gain_db: int | None = None) -> int | None:
+    """Lees de actieve PDA-gain uit en stel die desgewenst eerst in."""
+    global current_gain_db, gain_busy
+    if gain_db is not None and (type(gain_db) is not int or gain_db not in GAIN_DB_OPTIONS):
+        raise ValueError("Kies een PDA-gain van 0 tot 70 dB in stappen van 10 dB.")
+
+    with lock:
+        if running or live_running:
+            raise RuntimeError("Stop eerst de scan en de live PDA-meting.")
+        if gain_busy:
+            raise RuntimeError("Wacht tot de PDA-gain is uitgelezen of ingesteld.")
+        gain_busy = True
+
+    actual = None
+    try:
+        with PDA36AU() as pda:
+            if gain_db is not None:
+                pda.set_gain_db(gain_db)
+            actual = pda.get_gain_db()
+    except Exception as exc:
+        action = "uitlezen" if gain_db is None else "instellen"
+        raise RuntimeError(f"Fout bij het {action} van de PDA-gain ({exc})") from exc
+    finally:
+        with lock:
+            current_gain_db = actual
+            gain_busy = False
+
+    if gain_db is not None and actual != gain_db:
+        readback = "een onbekende gain" if actual is None else f"{actual} dB"
+        raise RuntimeError(f"De PDA geeft {readback} terug bij een gevraagde gain van {gain_db} dB.")
+    return actual
 
 
 def start_background(aantal_blokken=1):
@@ -75,7 +114,7 @@ def start_background(aantal_blokken=1):
     if not 1 <= aantal_blokken <= 100:
         raise ValueError("Kies 1 tot 100 achtergrondblokken.")
     with lock:
-        if running or (live_running and live_stop_event.is_set()):
+        if running or gain_busy or (live_running and live_stop_event.is_set()):
             return False
         if background["target"]:
             return False
@@ -94,7 +133,7 @@ def start_background(aantal_blokken=1):
 
 def clear_background():
     with lock:
-        background.update(value=None, sigma=None, y_unit="", target=0, blocks=0,
+        background.update(value=None, sigma=None, y_unit="", gain_db=None, target=0, blocks=0,
                           sum=0.0, samples=0, status="Geen achtergrondmeting")
 
 
@@ -106,7 +145,7 @@ def publish_live_block(block, *, update_scan_unit=False):
     with lock:
         live_block.update(block=block, data=None, analog_data=None,
                           x_unit=getattr(block, "x_unit", "sample"),
-                          y_unit=unit,
+                          y_unit=unit, gain_db=current_gain_db,
                           sequence=live_block["sequence"] + 1)
         if update_scan_unit:
             scan_y_unit = unit
@@ -136,6 +175,7 @@ def publish_live_block(block, *, update_scan_unit=False):
                                                           / (background["samples"] - 1)))
                                            if background["samples"] > 1 else None)
                     background["y_unit"] = unit
+                    background["gain_db"] = current_gain_db
                     background["status"] = f'Achtergrond gemeten ({background["blocks"]} blokken)'
                 else:
                     background["status"] = "Achtergrondmeting mislukt: geen geldige samples"
@@ -146,7 +186,7 @@ def start_live():
     """Start PDA-uitlezing zonder de DAC te openen of te wijzigen."""
     global live_running, live_status, live_error
     with lock:
-        if running or live_running:
+        if running or live_running or gain_busy:
             return False
         live_stop_event.clear()
         live_running = True
@@ -157,9 +197,12 @@ def start_live():
 
 
 def _read_live(background_only=False):
-    global live_running, live_status, live_error
+    global live_running, live_status, live_error, current_gain_db
     try:
         with PDA36AU() as pda:
+            gain = pda.get_gain_db()
+            with lock:
+                current_gain_db = gain
             pda.start_continuous(free_run=True)
             try:
                 with lock:
@@ -212,9 +255,9 @@ def get_live_data():
     with lock:
         snapshot = {**live_block, "running": live_running, "scanning": running,
                     "status": "Scannen (live PDA-data)" if running else live_status,
-                    "error": live_error,
+                    "error": live_error, "current_gain_db": current_gain_db, "gain_busy": gain_busy,
                     "background": {key: background[key] for key in
-                                   ("value", "sigma", "y_unit", "target", "status")}}
+                                   ("value", "sigma", "y_unit", "gain_db", "target", "status")}}
 
     block = snapshot.pop("block")
     if snapshot["data"] is None:
@@ -309,7 +352,7 @@ def scan_cavity(
     global status
     global running
     global error
-    global scan_y_unit, scan_settings
+    global scan_y_unit, scan_settings, scan_gain_db, current_gain_db
 
     settings = (int(step), float(delay), int(aantal_blokken))
     if not 1 <= step <= 4095 or delay < 0 or not 1 <= aantal_blokken <= 100:
@@ -319,13 +362,14 @@ def scan_cavity(
     # Laat een handmatige DAC-instelling voltooien voordat een scan start.
     with dac_lock, lock:
 
-        if running or live_running:
+        if running or live_running or gain_busy:
             return
 
         if not achtergrond:
             punten.clear()
             scan_y_unit = None
             scan_settings = settings
+            scan_gain_db = None
         else:
             scan_background.update(status="Achtergrond scannen...", points=0)
 
@@ -345,6 +389,10 @@ def scan_cavity(
         with PDA36AU() as pda:
 
             gain = pda.get_gain_db()
+            with lock:
+                current_gain_db = gain
+                if not achtergrond:
+                    scan_gain_db = gain
 
             # Continuous mode één keer starten
             pda.start_continuous()
@@ -404,14 +452,14 @@ def scan_cavity(
 
             with lock:
 
-                status = f"Scan klaar - gain {gain} dB"
+                status = "Scan klaar" if gain is None else f"Scan klaar - gain {gain} dB"
                 if achtergrond:
                     values = np.asarray(background_points)
                     values = values[np.isfinite(values)]
                     if values.size >= 2:
                         scan_background.update(value=float(np.mean(values)),
                                                sigma=float(np.std(values, ddof=1)),
-                                               y_unit=live_block["y_unit"], settings=settings,
+                                               y_unit=live_block["y_unit"], settings=settings, gain_db=gain,
                                                status="Achtergrondscan klaar")
                         status = "Achtergrondscan klaar"
                     else:
@@ -476,7 +524,7 @@ def clear_scan_background():
     with lock:
         if running:
             return False
-        scan_background.update(value=None, sigma=None, y_unit="", settings=None,
+        scan_background.update(value=None, sigma=None, y_unit="", settings=None, gain_db=None,
                                status="Geen achtergrondscan", points=0)
     return True
 
@@ -490,17 +538,23 @@ def get_status():
     """
 
     with lock:
-
+        displayed_gain = current_gain_db if scan_settings is None else scan_gain_db
+        background_compatible = (
+            (scan_settings is None or scan_settings == scan_background["settings"])
+            and displayed_gain == scan_background["gain_db"]
+        )
         return {
             "status": status,
             "running": running,
             "live_running": live_running,
+            "current_gain_db": current_gain_db,
+            "gain_busy": gain_busy,
             "error": error,
             "aantal_punten": len(punten),
             "y_unit": scan_y_unit,
             "background": dict(scan_background),
             "settings": scan_settings,
-            "background_compatible": scan_settings is None or scan_settings == scan_background["settings"],
+            "background_compatible": background_compatible,
         }
 
 
@@ -524,6 +578,7 @@ def export_scan_csv():
         unit = scan_y_unit or ""
         baseline = (scan_background["value"]
                     if scan_background["y_unit"] == unit
+                    and scan_background["gain_db"] == scan_gain_db
                     and scan_background["settings"] == scan_settings else None)
         sigma = scan_background["sigma"] if baseline is not None else None
         lower = baseline - 2 * sigma if sigma is not None else ""

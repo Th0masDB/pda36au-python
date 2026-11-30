@@ -28,6 +28,8 @@ def run_when_idle(action, *args):
     with scan_controller.dac_lock, scan_controller.lock:
         if scan_controller.running or scan_controller.live_running:
             raise RuntimeError("Stop eerst de scan en de live PDA-meting.")
+        if scan_controller.gain_busy:
+            raise RuntimeError("Wacht tot de PDA-gain is uitgelezen of ingesteld.")
         return action(*args)
 
 
@@ -200,6 +202,54 @@ def home():
     )
 
 
+def gain_controls():
+    with ui.row().classes("gap-2 items-center"):
+        options = {gain: f"{gain} dB" for gain in scan_controller.GAIN_DB_OPTIONS}
+        gain_select = ui.select(options, label="PDA-gain").classes("w-44")
+        gain_button = ui.button("Stel gain in", icon="tune")
+        gain_label = ui.label("")
+    applying = False
+
+    def update_button():
+        gain_button.set_enabled(gain_select.enabled and gain_select.value is not None)
+
+    def update(gain_db, busy):
+        gain_label.set_text(f"Huidige gain {gain_db} dB" if gain_db is not None else "Huidige gain onbekend")
+        gain_select.set_enabled(not busy and not applying)
+        update_button()
+
+    async def apply_gain():
+        nonlocal applying
+        if not gain_button.enabled:
+            return
+        applying = True
+        gain_select.disable()
+        gain_button.disable()
+        try:
+            gain = await run.io_bound(scan_controller.configure_gain, gain_select.value)
+        except (RuntimeError, ValueError) as exc:
+            ui.notify(str(exc), type="negative")
+        else:
+            if gain is not None:
+                ui.notify(f"PDA-gain ingesteld op {gain} dB.", type="positive")
+        finally:
+            applying = False
+
+    async def read_initial_gain():
+        data = scan_controller.get_status()
+        if data["current_gain_db"] is None and not (data["running"] or data["live_running"] or data["gain_busy"]):
+            try:
+                await run.io_bound(scan_controller.configure_gain)
+            except RuntimeError:
+                # De gain blijft onbekend tot de PDA bereikbaar is.
+                pass
+
+    gain_select.on_value_change(update_button)
+    gain_button.on("click", apply_gain)
+    ui.timer(0, read_initial_gain, once=True)
+    return update
+
+
 @ui.page("/scan")
 def metingen():
     ui.page_title('Cavity controller')
@@ -220,6 +270,8 @@ def metingen():
                 label="PDA blokken per punt", value=1, min=1, max=100, step=1,
             ).classes("w-44")
             live_plot = ui.switch("Live grafiek", value=False)
+
+        update_gain_controls = gain_controls()
 
         with ui.row().classes("gap-2"):
             start_button = ui.button("Start scan", icon="play_arrow")
@@ -317,7 +369,7 @@ def metingen():
 
         async def start_scan(achtergrond=False):
             huidige_status = scan_controller.get_status()
-            if huidige_status["running"]:
+            if huidige_status["running"] or huidige_status["gain_busy"]:
                 return
             if huidige_status["live_running"]:
                 ui.notify("Stop eerst de live PDA-meting op Grafieken.", type="warning")
@@ -364,7 +416,8 @@ def metingen():
             status_label.set_text(f'Status: {data["status"]}')
             points_label.set_text(f'Meetpunten: {data["aantal_punten"]}')
             export_button.set_enabled(data["aantal_punten"] > 0)
-            busy = data["running"] or data["live_running"]
+            busy = data["running"] or data["live_running"] or data["gain_busy"]
+            update_gain_controls(data["current_gain_db"], busy)
             start_button.set_enabled(not busy)
             background_scan_button.set_enabled(not busy)
             stop_button.set_enabled(data["running"])
@@ -373,9 +426,9 @@ def metingen():
             text = reference["status"] + f' — punten: {reference["points"]}'
             if reference["value"] is not None:
                 text += f' — baseline: {reference["value"]:.6g}, σ: {reference["sigma"]:.6g} {reference["y_unit"]}'
-                if reference["settings"] != (int(step_input.value or 50),
-                                              float(delay_input.value or 0) / 1000,
-                                              int(blocks_input.value or 1)):
+                input_settings = (int(step_input.value or 50), float(delay_input.value or 0) / 1000,
+                                  int(blocks_input.value or 1))
+                if reference["settings"] != input_settings or reference["gain_db"] != data["current_gain_db"]:
                     text += " — Instellingen gewijzigd: meet opnieuw de achtergrond vóór de volgende scan."
             scan_background_label.set_text(text)
             error_label.set_text(data["error"])
@@ -401,6 +454,7 @@ def grafieken():
         ui.label("Live PDA-signaal").classes("text-3xl font-bold")
         ui.label("Het nieuwste PDA-meetblok. Kanaal 1 toont de detector en kanaal 2 de DAC-uitgang voor timingmetingen.")
         ui.label("De meting blijft actief bij navigeren. Stop de live meting voordat je een scan start.")
+        update_gain_controls = gain_controls()
         with ui.row().classes("gap-2"):
             start_button = ui.button("Start live meting", icon="play_arrow",
                                      on_click=scan_controller.start_live)
@@ -490,19 +544,25 @@ def grafieken():
             data = scan_controller.get_live_data()
             status_label.set_text(data["status"])
             error_label.set_text(data["error"])
-            start_button.set_enabled(not (data["running"] or data["scanning"]))
+            busy = data["running"] or data["scanning"] or data["gain_busy"]
+            update_gain_controls(data["current_gain_db"], busy)
+            start_button.set_enabled(not busy)
             stop_button.set_enabled(data["running"])
             dac_input.set_enabled(not data["scanning"])
             dac_button.set_enabled(not data["scanning"] and not setting_dac)
             background = data["background"]
-            background_label.set_text(background["status"] + (
+            text = background["status"] + (
                 f' — baseline: {background["value"]:.6g} {background["y_unit"]}'
                 if background["value"] is not None else "") + (
                 f' — σ: {background["sigma"]:.6g} {background["y_unit"]}'
-                if background["sigma"] is not None else ""))
-            background_button.set_enabled(not data["scanning"] and not background["target"])
+                if background["sigma"] is not None else "")
+            if background["value"] is not None and background["gain_db"] != data["current_gain_db"]:
+                text += " — Meet de achtergrond opnieuw voor de huidige gain."
+            background_label.set_text(text)
+            background_button.set_enabled(not (data["scanning"] or data["gain_busy"] or background["target"]))
             clear_background_button.set_enabled(background["value"] is not None or bool(background["target"]))
-            baseline = (background["value"], background["y_unit"], background["sigma"])
+            baseline_value = background["value"]
+            baseline = (baseline_value, background["y_unit"], background["sigma"], background["gain_db"])
             if data["sequence"] == last_sequence and baseline == last_background:
                 return
             last_sequence = data["sequence"]
@@ -510,8 +570,9 @@ def grafieken():
             chart.options["series"][0]["data"] = data["data"]
             chart.options["series"][-1]["data"] = data["analog_data"]
             chart.options["series"][1]["data"] = (
-                [[data["data"][0][0], baseline[0]], [data["data"][-1][0], baseline[0]]]
-                if data["data"] and baseline[0] is not None and baseline[1] == data["y_unit"]
+                [[data["data"][0][0], baseline_value], [data["data"][-1][0], baseline_value]]
+                if data["data"] and baseline_value is not None and background["y_unit"] == data["y_unit"]
+                and background["gain_db"] == data["gain_db"]
                 else [])
             update_sigma_lines(chart, background, chart.options["series"][1]["data"])
             chart.options["xAxis"]["name"] = f'Tijd / positie ({data["x_unit"]})'

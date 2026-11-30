@@ -46,6 +46,9 @@ class SMBus:
 # Gesimuleerde PDA36AU
 # --------------------------------------------------
 
+_DEFAULT_GAIN_DB = 20
+_gain_db = _DEFAULT_GAIN_DB
+
 class FakeBlock:
     def __init__(self, detector, analog):
         self.detector = detector
@@ -60,7 +63,14 @@ class PDA36AU:
         pass
 
     def get_gain_db(self):
-        return 20
+        return _gain_db
+
+    def set_gain_db(self, gain_db):
+        global _gain_db
+        gain_db = int(gain_db)
+        if gain_db not in range(0, 71, 10):
+            raise ValueError("gain_db moet 0, 10, 20, ..., 70 zijn")
+        _gain_db = gain_db
 
     def start_continuous(self, *, free_run=False):
         pass
@@ -86,6 +96,7 @@ class PDA36AU:
             0.02,
             2500
         )
+        detector *= 10 ** ((_gain_db - _DEFAULT_GAIN_DB) / 20)
 
         analog = np.full_like(detector, 3.3 * value / 4095)
         return FakeBlock(detector, analog)

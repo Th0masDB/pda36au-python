@@ -120,6 +120,13 @@ python gui/main.py --sim --PDACon
 `--simulatie` is een alternatief voor `--sim`. De optie `--PDACon` werkt in combinatie met simulatie.
 Open na het starten [http://localhost:8080](http://localhost:8080).
 
+### Detector-gain instellen
+
+Kies op **Scan** of **Grafieken** bij **PDA-gain** een waarde van **0–70 dB**
+in stappen van **10 dB** en klik op **Stel gain in**. De teruggelezen waarde
+geldt voor volgende scans en live metingen. Stop een lopende meting voordat
+je de gain wijzigt. Meet de achtergrond opnieuw voor de nieuwe gain.
+
 ### Cavity scannen
 
 Ga naar **Scan**, stel de meetparameters in en klik op **Start scan**:
