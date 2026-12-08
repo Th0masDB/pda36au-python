@@ -156,6 +156,13 @@ toont het detectorsignaal. Kanaal 2 toont de aangesloten DAC-uitgang op dezelfde
 tijdas, ook tijdens een scan. De achtergrondmeting gebruikt kanaal 1.
 Dit is het signaal binnen één meetblok, geen doorlopende geschiedenis.
 
+Boven de grafiek staat het voortschrijdend gemiddelde van beide kanalen over
+de meetblokken in het gekozen tijdvenster. Met **Middeling over** kies je
+een tijdvenster tussen **0,5 en 60 seconden** (standaard **1 seconde**).
+Na stoppen blijven de gemiddelden zichtbaar tot je een nieuwe meting start.
+Klik in de legenda op een kanaal om de grafieklijn en het bijbehorende
+gemiddelde te verbergen of weer te tonen. De meting blijft doorlopen.
+
 De meting blijft actief bij navigeren. Klik op **Stop live meting** voordat
 je een scan start. Tijdens scans toont deze pagina automatisch de PDA-blokken
 die de scan uitleest. De losse live meting wacht niet op een triggerflank en

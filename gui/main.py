@@ -512,12 +512,25 @@ def grafieken():
         error_label = ui.label("").classes("text-red-600")
         detector_name = "Kanaal 1 (detector)"
         dac_name = "Kanaal 2 (DAC)"
+        with ui.row().classes("items-center gap-x-6 gap-y-2"):
+            average_window = ui.select(
+                {seconds: f'{seconds:g} s'.replace('.', ',') for seconds in scan_controller.LIVE_AVERAGE_WINDOWS},
+                label="Middeling over", value=scan_controller.DEFAULT_LIVE_AVERAGE_WINDOW,
+            ).classes("w-40")
+            with ui.column().classes("gap-0") as detector_summary:
+                ui.label("Gemiddelde detector").classes("text-sm")
+                detector_average = ui.label("—").classes("font-mono")
+            with ui.column().classes("gap-0") as dac_summary:
+                ui.label("Gemiddelde DAC").classes("text-sm")
+                analog_average = ui.label("—").classes("font-mono")
+        ui.label("Klik op een kanaal in de legenda om het te tonen of te verbergen.").classes("text-sm")
         chart = ui.echart({
             "animation": False,
             "tooltip": {"trigger": "axis"},
             "grid": {"left": 85, "right": 45, "top": 45, "bottom": 85,
                      "containLabel": True},
-            "legend": {"data": [detector_name, dac_name, "Baseline", "Baseline + 2σ", "Baseline − 2σ"]},
+            "legend": {"selectedMode": "multiple",
+                       "data": [detector_name, dac_name, "Baseline", "Baseline + 2σ", "Baseline − 2σ"]},
             "xAxis": {
                 "type": "value", "name": "Sample", "nameLocation": "middle", "nameGap": 45,
                 "splitNumber": 5,
@@ -539,11 +552,19 @@ def grafieken():
         last_sequence = -1
         last_background = None
 
+        def update_channel_visibility(event):
+            selected = event.args["selected"]
+            detector_summary.set_visibility(selected.get(detector_name, True))
+            dac_summary.set_visibility(selected.get(dac_name, True))
+
         def update_live():
             nonlocal last_sequence, last_background
-            data = scan_controller.get_live_data()
+            data = scan_controller.get_live_data(average_window.value)
             status_label.set_text(data["status"])
             error_label.set_text(data["error"])
+            for label, value in ((detector_average, data["detector_average"]),
+                                 (analog_average, data["analog_average"])):
+                label.set_text("—" if value is None else f'{value:.6g} {data["y_unit"]}'.rstrip())
             busy = data["running"] or data["scanning"] or data["gain_busy"]
             update_gain_controls(data["current_gain_db"], busy)
             start_button.set_enabled(not busy)
@@ -579,6 +600,8 @@ def grafieken():
             chart.options["yAxis"]["name"] = f'Signaal ({data["y_unit"]})' if data["y_unit"] else "Signaal"
             chart.update()
 
+        chart.on("chart:legendselectchanged", update_channel_visibility, ["selected"])
+        average_window.on_value_change(update_live)
         update_live()
         ui.timer(0.2, update_live)
 

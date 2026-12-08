@@ -3,6 +3,7 @@ import time
 import threading
 import csv
 import io
+from collections import deque
 from contextlib import suppress
 from pathlib import Path
 
@@ -42,6 +43,8 @@ else:
 
 
 GAIN_DB_OPTIONS = tuple(range(0, 71, 10))
+LIVE_AVERAGE_WINDOWS = (0.5, 1, 2, 5, 10, 30, 60)
+DEFAULT_LIVE_AVERAGE_WINDOW = 1
 current_gain_db = None
 gain_busy = False
 
@@ -70,6 +73,7 @@ live_status = "Gereed"
 live_error = ""
 live_block = {"block": None, "data": [], "analog_data": [],
               "x_unit": "sample", "y_unit": "", "gain_db": None, "sequence": 0}
+live_average_history = deque()
 background = {"value": None, "sigma": None, "y_unit": "", "target": 0, "blocks": 0,
               "gain_db": None, "sum": 0.0, "samples": 0, "status": "Geen achtergrondmeting"}
 
@@ -123,6 +127,7 @@ def start_background(aantal_blokken=1):
         standalone = not live_running
         if standalone:
             live_stop_event.clear()
+            live_average_history.clear()
             live_running = True
             live_status = "PDA verbinden voor achtergrondmeting..."
             live_error = ""
@@ -137,12 +142,26 @@ def clear_background():
                           sum=0.0, samples=0, status="Geen achtergrondmeting")
 
 
+def _finite_sample_stats(values):
+    finite = np.isfinite(values)
+    return float(np.sum(values, where=finite, dtype=np.float64)), int(np.count_nonzero(finite))
+
+
 def publish_live_block(block, *, update_scan_unit=False):
-    """Bewaar het nieuwste meetblok voor de volgende grafiekupdate."""
+    """Bewaar het nieuwste meetblok en houd de blokstatistieken bij."""
     global scan_y_unit
 
+    measured_at = time.monotonic()
     unit = getattr(block, "y_unit", "gesimuleerd")
+    detector_sum, detector_count = _finite_sample_stats(block.detector)
+    analog_sum, analog_count = _finite_sample_stats(block.analog)
     with lock:
+        if unit != live_block["y_unit"] or current_gain_db != live_block["gain_db"]:
+            live_average_history.clear()
+        live_average_history.append((measured_at, detector_sum, detector_count, analog_sum, analog_count))
+        cutoff = measured_at - LIVE_AVERAGE_WINDOWS[-1]
+        while live_average_history[0][0] < cutoff:
+            live_average_history.popleft()
         live_block.update(block=block, data=None, analog_data=None,
                           x_unit=getattr(block, "x_unit", "sample"),
                           y_unit=unit, gain_db=current_gain_db,
@@ -189,6 +208,7 @@ def start_live():
         if running or live_running or gain_busy:
             return False
         live_stop_event.clear()
+        live_average_history.clear()
         live_running = True
         live_status = "PDA verbinden..."
         live_error = ""
@@ -251,11 +271,35 @@ def _format_live_samples(values, x):
     return samples
 
 
-def get_live_data():
+def _live_averages(window_seconds):
+    if not live_average_history:
+        return None, None
+
+    # Gebruik het nieuwste meetblok als eindpunt zodat de waarden na stoppen zichtbaar blijven.
+    cutoff = live_average_history[-1][0] - window_seconds
+    detector_sum = analog_sum = 0.0
+    detector_count = analog_count = 0
+    for entry in reversed(live_average_history):
+        measured_at, detector_total, detector_samples, analog_total, analog_samples = entry
+        if measured_at < cutoff:
+            break
+        detector_sum += detector_total
+        detector_count += detector_samples
+        analog_sum += analog_total
+        analog_count += analog_samples
+
+    detector_average = detector_sum / detector_count if detector_count else None
+    analog_average = analog_sum / analog_count if analog_count else None
+    return detector_average, analog_average
+
+
+def get_live_data(average_window=DEFAULT_LIVE_AVERAGE_WINDOW):
     with lock:
+        detector_average, analog_average = _live_averages(average_window)
         snapshot = {**live_block, "running": live_running, "scanning": running,
                     "status": "Scannen (live PDA-data)" if running else live_status,
                     "error": live_error, "current_gain_db": current_gain_db, "gain_busy": gain_busy,
+                    "detector_average": detector_average, "analog_average": analog_average,
                     "background": {key: background[key] for key in
                                    ("value", "sigma", "y_unit", "gain_db", "target", "status")}}
 
@@ -373,6 +417,7 @@ def scan_cavity(
         else:
             scan_background.update(status="Achtergrond scannen...", points=0)
 
+        live_average_history.clear()
         status = "Achtergrond scannen..." if achtergrond else "Scannen..."
         running = True
         error = ""
