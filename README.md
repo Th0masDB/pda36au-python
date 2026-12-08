@@ -160,8 +160,11 @@ Boven de grafiek staat het voortschrijdend gemiddelde van beide kanalen over
 de meetblokken in het gekozen tijdvenster. Met **Middeling over** kies je
 een tijdvenster tussen **0,5 en 60 seconden** (standaard **1 seconde**).
 Na stoppen blijven de gemiddelden zichtbaar tot je een nieuwe meting start.
-Klik in de legenda op een kanaal om de grafieklijn en het bijbehorende
-gemiddelde te verbergen of weer te tonen. De meting blijft doorlopen.
+
+Met **Toon kanaal 1 (detector)** en **Toon kanaal 2 (DAC)** verberg of toon je
+per kanaal het actuele signaal en het gemiddelde. Bij kanaal 1 verdwijnen
+ook de achtergrondmeting, de baseline en de 2σ-lijnen uit beeld. De PDA blijft
+beide kanalen meten.
 
 De meting blijft actief bij navigeren. Klik op **Stop live meting** voordat
 je een scan start. Tijdens scans toont deze pagina automatisch de PDA-blokken

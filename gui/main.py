@@ -454,6 +454,11 @@ def grafieken():
         ui.label("Live PDA-signaal").classes("text-3xl font-bold")
         ui.label("Het nieuwste PDA-meetblok. Kanaal 1 toont de detector en kanaal 2 de DAC-uitgang voor timingmetingen.")
         ui.label("De meting blijft actief bij navigeren. Stop de live meting voordat je een scan start.")
+        detector_name = "Kanaal 1 (detector)"
+        dac_name = "Kanaal 2 (DAC)"
+        with ui.row().classes("items-center gap-x-6 gap-y-2"):
+            show_detector = ui.switch("Toon kanaal 1 (detector)", value=True)
+            show_dac = ui.switch("Toon kanaal 2 (DAC)", value=True)
         update_gain_controls = gain_controls()
         with ui.row().classes("gap-2"):
             start_button = ui.button("Start live meting", icon="play_arrow",
@@ -485,7 +490,7 @@ def grafieken():
                 setting_dac = False
 
         dac_button.on("click", apply_dac)
-        with ui.expansion("Achtergrondmeting", icon="settings", value=False).classes("w-full"):
+        with ui.expansion("Achtergrondmeting", icon="settings", value=False).classes("w-full") as background_panel:
             ui.label("Blokkeer de detector en klik op Meet achtergrond. "
                      "De meting stopt automatisch als er geen live meting actief was. "
                      "De baseline is het gemiddelde van de gekozen meetblokken.")
@@ -510,9 +515,7 @@ def grafieken():
             background_label = ui.label("Geen achtergrondmeting")
         status_label = ui.label("Gereed")
         error_label = ui.label("").classes("text-red-600")
-        detector_name = "Kanaal 1 (detector)"
-        dac_name = "Kanaal 2 (DAC)"
-        with ui.row().classes("items-center gap-x-6 gap-y-2"):
+        with ui.row().classes("items-center gap-x-6 gap-y-2") as average_controls:
             average_window = ui.select(
                 {seconds: f'{seconds:g} s'.replace('.', ',') for seconds in scan_controller.LIVE_AVERAGE_WINDOWS},
                 label="Middeling over", value=scan_controller.DEFAULT_LIVE_AVERAGE_WINDOW,
@@ -523,14 +526,12 @@ def grafieken():
             with ui.column().classes("gap-0") as dac_summary:
                 ui.label("Gemiddelde DAC").classes("text-sm")
                 analog_average = ui.label("—").classes("font-mono")
-        ui.label("Klik op een kanaal in de legenda om het te tonen of te verbergen.").classes("text-sm")
         chart = ui.echart({
             "animation": False,
             "tooltip": {"trigger": "axis"},
             "grid": {"left": 85, "right": 45, "top": 45, "bottom": 85,
                      "containLabel": True},
-            "legend": {"selectedMode": "multiple",
-                       "data": [detector_name, dac_name, "Baseline", "Baseline + 2σ", "Baseline − 2σ"]},
+            "legend": {"selectedMode": "multiple"},
             "xAxis": {
                 "type": "value", "name": "Sample", "nameLocation": "middle", "nameGap": 45,
                 "splitNumber": 5,
@@ -549,21 +550,30 @@ def grafieken():
                  "itemStyle": {"color": "#0f766e"}, "data": []},
             ],
         }).classes("w-full").style("height: 500px")
-        last_sequence = -1
-        last_background = None
+        last_chart_state = None
 
         def update_channel_visibility(event):
-            selected = event.args["selected"]
-            detector_summary.set_visibility(selected.get(detector_name, True))
-            dac_summary.set_visibility(selected.get(dac_name, True))
+            name = event.args["name"]
+            if name == detector_name:
+                show_detector.set_value(event.args["selected"][name])
+            elif name == dac_name:
+                show_dac.set_value(event.args["selected"][name])
 
         def update_live():
-            nonlocal last_sequence, last_background
+            nonlocal last_chart_state
             data = scan_controller.get_live_data(average_window.value)
+            detector_visible = show_detector.value
+            dac_visible = show_dac.value
+            any_channel_visible = detector_visible or dac_visible
+            detector_summary.set_visibility(detector_visible)
+            dac_summary.set_visibility(dac_visible)
+            background_panel.set_visibility(detector_visible)
+            average_controls.set_visibility(any_channel_visible)
+            chart.set_visibility(any_channel_visible)
             status_label.set_text(data["status"])
             error_label.set_text(data["error"])
-            for label, value in ((detector_average, data["detector_average"]),
-                                 (analog_average, data["analog_average"])):
+            for label, value in ((detector_average, data["detector_average"] if detector_visible else None),
+                                 (analog_average, data["analog_average"] if dac_visible else None)):
                 label.set_text("—" if value is None else f'{value:.6g} {data["y_unit"]}'.rstrip())
             busy = data["running"] or data["scanning"] or data["gain_busy"]
             update_gain_controls(data["current_gain_db"], busy)
@@ -579,28 +589,38 @@ def grafieken():
                 if background["sigma"] is not None else "")
             if background["value"] is not None and background["gain_db"] != data["current_gain_db"]:
                 text += " — Meet de achtergrond opnieuw voor de huidige gain."
-            background_label.set_text(text)
+            background_label.set_text(text if detector_visible else "")
             background_button.set_enabled(not (data["scanning"] or data["gain_busy"] or background["target"]))
             clear_background_button.set_enabled(background["value"] is not None or bool(background["target"]))
             baseline_value = background["value"]
             baseline = (baseline_value, background["y_unit"], background["sigma"], background["gain_db"])
-            if data["sequence"] == last_sequence and baseline == last_background:
+            chart_state = (data["sequence"] if any_channel_visible else None,
+                           baseline if detector_visible else None, detector_visible, dac_visible)
+            if chart_state == last_chart_state:
                 return
-            last_sequence = data["sequence"]
-            last_background = baseline
-            chart.options["series"][0]["data"] = data["data"]
-            chart.options["series"][-1]["data"] = data["analog_data"]
-            chart.options["series"][1]["data"] = (
-                [[data["data"][0][0], baseline_value], [data["data"][-1][0], baseline_value]]
-                if data["data"] and baseline_value is not None and background["y_unit"] == data["y_unit"]
+            last_chart_state = chart_state
+            series = chart.options["series"]
+            detector_data = data["data"] if detector_visible else []
+            series[0]["data"] = detector_data
+            series[-1]["data"] = data["analog_data"] if dac_visible else []
+            series[1]["data"] = (
+                [[detector_data[0][0], baseline_value], [detector_data[-1][0], baseline_value]]
+                if detector_data and baseline_value is not None and background["y_unit"] == data["y_unit"]
                 and background["gain_db"] == data["gain_db"]
                 else [])
-            update_sigma_lines(chart, background, chart.options["series"][1]["data"])
+            update_sigma_lines(chart, background, series[1]["data"])
+            selected = {detector_name: detector_visible, dac_name: dac_visible}
+            legend_names = [name for name, visible in selected.items() if visible]
+            if detector_visible:
+                legend_names.extend(line["name"] for line in series[1:-1])
+            chart.options["legend"].update(data=legend_names, selected=selected)
             chart.options["xAxis"]["name"] = f'Tijd / positie ({data["x_unit"]})'
             chart.options["yAxis"]["name"] = f'Signaal ({data["y_unit"]})' if data["y_unit"] else "Signaal"
             chart.update()
 
-        chart.on("chart:legendselectchanged", update_channel_visibility, ["selected"])
+        chart.on("chart:legendselectchanged", update_channel_visibility, ["name", "selected"])
+        show_detector.on_value_change(update_live)
+        show_dac.on_value_change(update_live)
         average_window.on_value_change(update_live)
         update_live()
         ui.timer(0.2, update_live)
